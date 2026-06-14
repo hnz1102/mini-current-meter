@@ -24,6 +24,12 @@ pub enum WifiStatus {
     Connected,
 }
 
+pub enum ButtonHoldMode {
+    None,
+    Calibration,
+    FactoryReset,
+}
+
 struct DisplayText {
     voltage: f32,
     current: f32,
@@ -38,6 +44,8 @@ struct DisplayText {
     voltage_range: u8,  // 0=mV, 1=V
     current_range: u8,  // 0=mA, 1=A
     power_range: u8,    // 0=mW, 1=W
+    button_hold_secs: u32,
+    button_hold_mode: ButtonHoldMode,
 }
 
 pub struct DisplayPanel {
@@ -61,6 +69,8 @@ impl DisplayPanel {
                          voltage_range: 1, // Default to V
                          current_range: 1, // Default to A
                          power_range: 1,   // Default to W
+                         button_hold_secs: 0,
+                         button_hold_mode: ButtonHoldMode::None,
                      })) }
     }
 
@@ -163,6 +173,7 @@ impl DisplayPanel {
             let mut prev_channel = 0;
             let mut prev_message = String::new();
             let mut prev_loopcount_display = 0;
+            let mut prev_button_hold_secs: u32 = 999;
             
             loop {
                 let mut lck = txt.lock().unwrap();
@@ -313,7 +324,8 @@ impl DisplayPanel {
                     lck.battery != prev_battery ||
                     battery_level != prev_battery_level ||
                     lck.channel != prev_channel ||
-                    lck.message != prev_message;
+                    lck.message != prev_message ||
+                    lck.button_hold_secs != prev_button_hold_secs;
 
                 // Only update display if something changed
                 if display_needs_update {
@@ -468,10 +480,25 @@ impl DisplayPanel {
                     // Display Channel
                     Text::new(&format!("CH:{}", lck.channel), Point::new(50, 50), style_middle).draw(&mut display).unwrap();
 
-                    // Error message if any
-                    if !lck.message.is_empty() {
-                        display.clear();
-                        Text::new(&lck.message, Point::new(1, 8), style_small).draw(&mut display).unwrap();
+                    // Button hold overlay or error message
+                    match lck.button_hold_mode {
+                        ButtonHoldMode::Calibration => {
+                            display.clear();
+                            Text::new("CALIBRATE", Point::new(1, 24), style_large).draw(&mut display).unwrap();
+                            Text::new(&format!("{} sec", lck.button_hold_secs), Point::new(1, 54), style_large).draw(&mut display).unwrap();
+                        },
+                        ButtonHoldMode::FactoryReset => {
+                            display.clear();
+                            Text::new("FACTORY", Point::new(1, 22), style_large).draw(&mut display).unwrap();
+                            Text::new("RESET", Point::new(1, 44), style_large).draw(&mut display).unwrap();
+                            Text::new(&format!("{} sec", lck.button_hold_secs), Point::new(1, 60), style_middle).draw(&mut display).unwrap();
+                        },
+                        ButtonHoldMode::None => {
+                            if !lck.message.is_empty() {
+                                display.clear();
+                                Text::new(&lck.message, Point::new(1, 8), style_small).draw(&mut display).unwrap();
+                            }
+                        },
                     }
 
                     match display.flush() {                  
@@ -502,6 +529,7 @@ impl DisplayPanel {
                     prev_channel = lck.channel;
                     prev_message = lck.message.clone();
                     prev_loopcount_display = loopcount;
+                    prev_button_hold_secs = lck.button_hold_secs;
                 }
                 drop(lck);                
                 thread::sleep(Duration::from_millis(100));
@@ -557,5 +585,12 @@ impl DisplayPanel {
     {
         let mut lck = self.txt.lock().unwrap();
         lck.channel = channel;
+    }
+
+    pub fn set_button_hold(&mut self, secs: u32, mode: ButtonHoldMode)
+    {
+        let mut lck = self.txt.lock().unwrap();
+        lck.button_hold_secs = secs;
+        lck.button_hold_mode = mode;
     }
 }

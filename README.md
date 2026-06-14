@@ -17,7 +17,11 @@ This tool provides a logging function that captures data on voltage, current and
 
 **Transfer measurement data via WiFi** - This logger can transfer data to a Linux PC via WiFi network and you can view the dashboard graph in InfluxDB.
 
-**Calibration Function** - Built-in calibration functionality with persistent storage. Long press the center button for 2+ seconds to perform automatic calibration that corrects voltage and current measurement offsets. Calibration results are automatically saved to non-volatile storage and restored on power-up.
+**WPS Support** - WiFi credentials can be configured without editing firmware. On first boot (or after a factory reset), the device automatically starts WPS (Push Button Configuration). Press the WPS button on your router within 2 minutes to connect. Credentials are saved to non-volatile storage and reused on subsequent boots.
+
+**Calibration Function** - Built-in calibration functionality with persistent storage. Long press the center button for 5–10 seconds to perform automatic calibration that corrects voltage and current measurement offsets. Calibration results are automatically saved to non-volatile storage and restored on power-up.
+
+**Factory Reset** - Long press the center button for 10 seconds or more to erase all saved settings (calibration data, WiFi credentials, etc.) and reboot the device.
 
 **Change Channel** - This logger allows you to change the measurement channel by pushing the center button with a pin. Once you push the center button, the channel will change to the next channel. The channel cycles through 1, 2, 3, 4, and back to 1.
 
@@ -56,6 +60,40 @@ To charge the battery, simply connect to a USB Type-C port from a bus-powered US
 
 DO NOT CONTINUE CHARGING IF THE BATTERY IS FULL FOR A LONG TIME.
 
+# WiFi Setup (WPS)
+
+The Mini Current Meter uses WPS Push Button Configuration (PBC) to connect to a WiFi network without requiring any code changes or configuration files.
+
+## First-Time Setup
+
+1. Power on the device. If no WiFi credentials are saved, the display shows `WPS...` and the device begins WPS negotiation.
+2. Press the **WPS button on your router** within 2 minutes.
+3. The device connects to the network, saves the SSID and password to NVS, and begins normal operation.
+
+## Subsequent Boots
+
+The saved credentials are loaded from NVS automatically. WPS is skipped and the device connects directly.
+
+## Re-provisioning
+
+To connect to a different access point, perform a **Factory Reset** (hold the button 10 s+). The stored credentials are erased and WPS runs again on the next boot.
+
+# Button Functions
+
+The center button supports three functions depending on how long it is held.
+
+| Hold duration | Action |
+|---|---|
+| < 5 seconds | Change measurement channel (1 → 2 → 3 → 4 → 1) |
+| 5 – 10 seconds | **Calibration** |
+| 10 seconds or more | **Factory Reset** (erase all NVS data + reboot) |
+
+While holding the button, the display shows a countdown timer and the name of the action that will be triggered when the button is released:
+
+- 0 – 4 s: `CH x` (current channel, no action on release yet)
+- 5 – 9 s: `[CALIB] Xs` — releasing in this window starts calibration
+- 10 s+: `[RESET] Xs` — releasing in this window performs factory reset
+
 # Calibration Function
 
 The Mini Current Meter includes built-in calibration functionality to correct measurement offsets and improve accuracy.
@@ -64,23 +102,20 @@ The Mini Current Meter includes built-in calibration functionality to correct me
 
 1. **Prepare for calibration**: Ensure no current is flowing through the shunt resistor and no voltage is applied to the measurement inputs (VBUS/VIN+ and GND should be at the same potential).
 
-2. **Start calibration**: Press and hold the center button for **2-5 seconds**. The display will show "Calibrating..." message.
+2. **Start calibration**: Press and hold the center button for **5–10 seconds**. The display shows `[CALIB] Xs` during this window.
 
-3. **Calibration process**: The device automatically takes 300 samples over 3 seconds to calculate average voltage and current offsets.
+3. **Release the button**: Release while the display shows `[CALIB]` to trigger calibration. Holding beyond 10 seconds switches to factory reset mode.
 
-4. **Completion**: When calibration is complete, the display will show "Calibration OK" for 2 seconds, and the offset values will be automatically saved to non-volatile storage.
+4. **Calibration process**: The device automatically takes 300 samples over 3 seconds to calculate average voltage and current offsets.
 
-## Button Functions
-
-- **Short press** (< 2 seconds): Change measurement channel (1-4)
-- **Long press** (2+ seconds): Perform calibration
+5. **Completion**: When calibration is complete, the display will show "Calibration OK" for 2 seconds, and the offset values will be automatically saved to non-volatile storage.
 
 ## Calibration Features
 
 - **Automatic offset correction**: Calibration corrects both voltage and current measurement offsets
 - **Persistent storage**: Calibration results are automatically saved to NVS (Non-Volatile Storage) and restored on power-up
 - **High accuracy**: Uses 300-sample averaging for precise offset calculation
-- **User feedback**: Real-time status display during calibration process
+- **User feedback**: Real-time countdown and mode display during button hold
 
 ## When to Calibrate
 
@@ -91,13 +126,30 @@ The Mini Current Meter includes built-in calibration functionality to correct me
 
 **Note**: Always ensure zero current flow and zero voltage difference during calibration for best results.
 
+# Factory Reset
+
+Holding the button for **10 seconds or more** and releasing it will:
+
+1. Erase all data stored in NVS (calibration offsets, WiFi credentials, channel settings)
+2. Reboot the device
+
+The display shows `[RESET] Xs` while in this mode. The device boots as if fresh from the factory — WiFi re-provisioning via WPS will be required on first startup.
+
 # Recent Updates
 
-## Version 2025.08 - Calibration and Accuracy Improvements
+## Version 0.2.0 - WPS, Button Long-Press Redesign
+
+- **WPS WiFi provisioning**: First boot (or after factory reset) automatically starts WPS PBC; credentials saved to NVS for subsequent boots
+- **Revised button timing**: Short press (< 5 s) = channel change, 5–10 s = calibration, 10 s+ = factory reset
+- **Live countdown display**: Display shows elapsed hold seconds and the active mode (`[CALIB]` / `[RESET]`) while the button is held
+- **Factory reset via button**: Holding 10+ seconds erases all NVS data (calibration, WiFi credentials) and reboots; WPS runs automatically on next boot
+- **Display improvements**: Hold-mode indicator updates every second; normal measurement view resumes immediately on release if no action is triggered
+
+## Version 0.1.0 - Calibration and Accuracy Improvements
 
 - **Added calibration functionality**: Built-in calibration system with persistent storage
 - **Improved measurement accuracy**: Automatic offset correction for voltage and current readings
-- **Enhanced button handling**: Added debouncing and multi-function button support (channel change, calibration, reset)
+- **Enhanced button handling**: Added debouncing and multi-function button support
 - **NVS integration**: Calibration data automatically saved and restored across power cycles
 - **User interface improvements**: Real-time calibration status display and user feedback
 - **Error correction**: Fixed voltage measurement accuracy issues and ADC offset handling

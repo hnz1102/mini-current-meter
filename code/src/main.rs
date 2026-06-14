@@ -23,7 +23,7 @@ mod currentlogs;
 mod wifi;
 mod transfer;
 
-use displayctl::{DisplayPanel, LoggingStatus, WifiStatus};
+use displayctl::{DisplayPanel, LoggingStatus, WifiStatus, ButtonHoldMode};
 use currentlogs::{CurrentRecord, CurrentLog};
 use transfer::Transfer;
 use transfer::ServerInfo;
@@ -38,6 +38,8 @@ pub struct Config {
     wifi_ssid: &'static str,
     #[default("")]
     wifi_psk: &'static str,
+    #[default("false")]
+    wps_enable: &'static str,
     #[default("")]
     influxdb_server: &'static str,
     #[default("0.005")]
@@ -247,16 +249,59 @@ fn main() -> anyhow::Result<()> {
     // Temperature Logs
     let mut clogs = CurrentRecord::new();
 
-    // WiFi
-    let mut wifi_enable : bool = false;
+    // Load WiFi credentials from NVS (override cfg.toml if previously saved via WPS)
+    let nvs_wifi_ssid: String = {
+        let mut buf = [0u8; 33];
+        match nvs.get_str("wifi_ssid", &mut buf) {
+            Ok(Some(s)) if !s.is_empty() => s.to_string(),
+            _ => String::new(),
+        }
+    };
+    let nvs_wifi_psk: String = {
+        let mut buf = [0u8; 65];
+        match nvs.get_str("wifi_psk", &mut buf) {
+            Ok(Some(s)) if !s.is_empty() => s.to_string(),
+            _ => String::new(),
+        }
+    };
+    // Prefer NVS credentials over cfg.toml
+    let effective_ssid = if !nvs_wifi_ssid.is_empty() { nvs_wifi_ssid } else { CONFIG.wifi_ssid.to_string() };
+    let effective_psk  = if !nvs_wifi_psk.is_empty()  { nvs_wifi_psk  } else { CONFIG.wifi_psk.to_string()  };
+
+    // WiFi — WPS PBC if wps_enable=true and no SSID is configured
+    let mut wifi_enable: bool = false;
     let mut wifi_device: Option<Box<EspWifi>>;
-    match wifi::wifi_connect(peripherals.modem, CONFIG.wifi_ssid, CONFIG.wifi_psk) {
-        Ok(wifi) => { 
-            wifi_device = Some(wifi);
-        },
-        Err(ref e) => { 
-            info!("{:?}", e); 
-            wifi_device = None;
+    if CONFIG.wps_enable == "true" && effective_ssid.is_empty() {
+        info!("[WPS] No SSID configured — starting WPS PBC (press WPS button on router)");
+        dp.set_err_message("WPS MODE".to_string());
+        match wifi::wifi_connect_wps(peripherals.modem) {
+            Ok((wifi, ssid, psk)) => {
+                info!("[WPS] Success: SSID={}", ssid);
+                // Save credentials to NVS for next boot
+                if let Err(e) = nvs.set_str("wifi_ssid", &ssid) {
+                    info!("[WPS] Failed to save SSID to NVS: {:?}", e);
+                }
+                if let Err(e) = nvs.set_str("wifi_psk", &psk) {
+                    info!("[WPS] Failed to save PSK to NVS: {:?}", e);
+                }
+                dp.set_err_message("".to_string());
+                wifi_device = Some(wifi);
+            },
+            Err(ref e) => {
+                info!("[WPS] Failed: {:?}", e);
+                dp.set_err_message("WPS Failed".to_string());
+                wifi_device = None;
+            }
+        }
+    } else {
+        match wifi::wifi_connect(peripherals.modem, &effective_ssid, &effective_psk) {
+            Ok(wifi) => {
+                wifi_device = Some(wifi);
+            },
+            Err(ref e) => {
+                info!("{:?}", e);
+                wifi_device = None;
+            }
         }
     }
 
@@ -353,13 +398,15 @@ fn main() -> anyhow::Result<()> {
         }
 
         // Button polling with debounce and long press detection
+        // Short press (<5s): channel change
+        // Long press 5-10s: calibration on release
+        // Long press 10s+: factory reset (NVS erase + reboot) on release
         static mut LAST_BUTTON_STATE: bool = true;
         static mut BUTTON_PRESS_START_TIME: u64 = 0;
-        static mut CALIBRATION_IN_PROGRESS: bool = false;
         static mut MESSAGE_CLEAR_TIME: u64 = 0;
-        static mut LONG_PRESS_TRIGGERED: bool = false;  // Track if long press was already triggered
         
-        const LONG_PRESS_TIME_MS: u64 = 2000;  // 2 seconds for calibration
+        const CALIBRATION_PRESS_MS: u64 = 5000;    // 5 seconds for calibration
+        const FACTORY_RESET_PRESS_MS: u64 = 10000; // 10 seconds for factory reset
         
         let current_button_state = channel_select_button.is_high();
         let current_time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as u64;
@@ -373,68 +420,79 @@ fn main() -> anyhow::Result<()> {
             
             if LAST_BUTTON_STATE && !current_button_state {
                 BUTTON_PRESS_START_TIME = current_time;
-                LONG_PRESS_TRIGGERED = false;  // Reset the trigger flag
                 info!("Button press detected");
             }
             
-            // Check for long press (2+ seconds) for calibration
-            if !current_button_state && 
-                (current_time - BUTTON_PRESS_START_TIME) >= LONG_PRESS_TIME_MS && 
-                !CALIBRATION_IN_PROGRESS &&
-                !LONG_PRESS_TRIGGERED {
-                
-                CALIBRATION_IN_PROGRESS = true;
-                LONG_PRESS_TRIGGERED = true;
-                info!("Long press detected - starting calibration...");
-                dp.set_err_message("Calibrating...".to_string());
-            
-                // Perform calibration
-                match calibration(&sensor_i2c, current_lsb) {
-                    Ok((current_offset, voltage_offset)) => {
-                        average_current_offset = current_offset;
-                        average_voltage_offset = voltage_offset;
-                        info!("Calibration completed - Current offset: {:.6}A, Voltage offset: {:.6}V", 
-                                current_offset, voltage_offset);
-                        
-                        // Save calibration offsets to NVS
-                        let current_offset_bytes = current_offset.to_le_bytes();
-                        let voltage_offset_bytes = voltage_offset.to_le_bytes();
-                        
-                        match nvs.set_blob("current_offset", &current_offset_bytes) {
-                            Ok(_) => {
-                                info!("Current offset saved to NVS: {:.6}A", current_offset);
-                            },
-                            Err(e) => {
-                                info!("Failed to save current offset to NVS: {:?}", e);
-                            }
-                        }
-                        
-                        match nvs.set_blob("voltage_offset", &voltage_offset_bytes) {
-                            Ok(_) => {
-                                info!("Voltage offset saved to NVS: {:.6}V", voltage_offset);
-                            },
-                            Err(e) => {
-                                info!("Failed to save voltage offset to NVS: {:?}", e);
-                            }
-                        }
-                        
-                        dp.set_err_message("Calibration OK".to_string());
-                        MESSAGE_CLEAR_TIME = current_time + 2000; // Clear after 2 seconds
-                    },
-                    Err(e) => {
-                        info!("Calibration failed: {:?}", e);
-                        dp.set_err_message("Calibration Failed".to_string());
-                        MESSAGE_CLEAR_TIME = current_time + 2000; // Clear after 2 seconds
-                    }
+            // While button is held: update countdown display
+            if !current_button_state && BUTTON_PRESS_START_TIME > 0 {
+                let held_ms = current_time - BUTTON_PRESS_START_TIME;
+                let held_secs = (held_ms / 1000) as u32;
+                if held_ms >= FACTORY_RESET_PRESS_MS {
+                    dp.set_button_hold(held_secs, ButtonHoldMode::FactoryReset);
+                } else if held_ms >= CALIBRATION_PRESS_MS {
+                    dp.set_button_hold(held_secs, ButtonHoldMode::Calibration);
+                } else {
+                    dp.set_button_hold(0, ButtonHoldMode::None);
                 }
             }
             
-            // Button release detected (low to high transition after debounce)
+            // Button release detected (low to high transition)
             if !LAST_BUTTON_STATE && current_button_state {
                 let press_duration = current_time - BUTTON_PRESS_START_TIME;
+                dp.set_button_hold(0, ButtonHoldMode::None);
                 
-                if !CALIBRATION_IN_PROGRESS && press_duration < LONG_PRESS_TIME_MS {
-                    // Short press - change channel
+                if press_duration >= FACTORY_RESET_PRESS_MS {
+                    // 10s+ long press: factory reset
+                    info!("Factory reset triggered ({}ms held)", press_duration);
+                    dp.set_err_message("Factory Reset...".to_string());
+                    thread::sleep(Duration::from_millis(1000));
+                    esp_idf_sys::nvs_flash_erase();
+                    esp_idf_sys::esp_restart();
+                } else if press_duration >= CALIBRATION_PRESS_MS {
+                    // 5-10s long press: calibration
+                    info!("Calibration triggered ({}ms held)", press_duration);
+                    dp.set_err_message("Calibrating...".to_string());
+                    
+                    match calibration(&sensor_i2c, current_lsb) {
+                        Ok((current_offset, voltage_offset)) => {
+                            average_current_offset = current_offset;
+                            average_voltage_offset = voltage_offset;
+                            info!("Calibration completed - Current offset: {:.6}A, Voltage offset: {:.6}V", 
+                                    current_offset, voltage_offset);
+                            
+                            // Save calibration offsets to NVS
+                            let current_offset_bytes = current_offset.to_le_bytes();
+                            let voltage_offset_bytes = voltage_offset.to_le_bytes();
+                            
+                            match nvs.set_blob("current_offset", &current_offset_bytes) {
+                                Ok(_) => {
+                                    info!("Current offset saved to NVS: {:.6}A", current_offset);
+                                },
+                                Err(e) => {
+                                    info!("Failed to save current offset to NVS: {:?}", e);
+                                }
+                            }
+                            
+                            match nvs.set_blob("voltage_offset", &voltage_offset_bytes) {
+                                Ok(_) => {
+                                    info!("Voltage offset saved to NVS: {:.6}V", voltage_offset);
+                                },
+                                Err(e) => {
+                                    info!("Failed to save voltage offset to NVS: {:?}", e);
+                                }
+                            }
+                            
+                            dp.set_err_message("Calibration OK".to_string());
+                            MESSAGE_CLEAR_TIME = current_time + 2000;
+                        },
+                        Err(e) => {
+                            info!("Calibration failed: {:?}", e);
+                            dp.set_err_message("Cal Failed".to_string());
+                            MESSAGE_CLEAR_TIME = current_time + 2000;
+                        }
+                    }
+                } else {
+                    // Short press: change channel
                     channel += 1;
                     if channel > 4 {
                         channel = 1;
@@ -455,8 +513,6 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 
-                CALIBRATION_IN_PROGRESS = false;
-                LONG_PRESS_TRIGGERED = false;  // Reset the trigger flag on button release
                 info!("Button released after {}ms", press_duration);
             }
             

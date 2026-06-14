@@ -1,6 +1,7 @@
 [mini-current-meter]
-wifi_ssid = "XXXXXXXXXXXX"
-wifi_psk = "XXXXXXXXXXXXX"
+wps_enable     = "true"     # "true": use WPS PBC on next boot when SSID is empty
+wifi_ssid      = ""         # your-ssid
+wifi_psk       = ""         # your-password
 shunt_resistance = "0.005"
 shunt_temp_coefficient = "50"
 influxdb_server = "<IP Address>:8086"
