@@ -35,6 +35,8 @@ This tool provides a logging function that captures data on voltage, current and
 
 This meter has a pin socket with three pins: VBUS/VIN+, GND, and VIN-. The VBUS/VIN+ pin is connected to the voltage input or the current input. The GND pin is connected to the ground of the voltage or current input. The VIN- pin is connected to the load side of the voltage or current input.
 
+**DO NOT CONNECT THE VIN+ AND GND PINS IN REVERSE POLARITY. IF CONNECTED INCORRECTLY, THE ADC IC WILL BE DAMAGED.**
+
 ![How to connect](doc/howtomeasure.png)
 
 DO NOT CONNECT WITH REVERSE POLARITY BETWEEN VBUS/VIN+ AND GND. IF CONNECTED INCORRECTLY, THE ADC IC WILL BE DAMAGED.
